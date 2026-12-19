@@ -1,0 +1,221 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+<title>Ultimate Voice Racing</title>
+<style>
+  body{margin:0;background:#0a0a0a;color:white;font-family:Arial;display:flex;flex-direction:column;align-items:center;touch-action:none}
+  canvas{background:#1a1a1a;border-radius:14px;border:2px solid #333}
+  #ui{display:flex;gap:4px;margin:4px;align-items:center;flex-wrap:wrap;justify-content:center}
+  button{border:0;border-radius:10px;font-weight:bold;cursor:pointer}
+  #startBtn{background:#00ff88;color:#000;padding:8px 16px;font-size:13px}
+  .small{padding:5px 7px;font-size:10px;background:#333;color:white;border:1px solid #555}
+  .small.active{background:#ffcc00;color:black;box-shadow:0 0 8px #ffcc00}
+  .move{width:56px;height:56px;font-size:22px;background:#222;color:white;border:2px solid #555;border-radius:50%}
+  .move:active,.move.pressed{background:#00ff88;color:black}
+  .brake{width:66px;height:50px;background:#ff4444;color:white;border:2px solid #666;font-size:11px}
+  #meter{width:80px;height:10px;background:#333;border-radius:8px;overflow:hidden;border:1px solid #555}
+  #fill{height:100%;width:0%;background:linear-gradient(90deg,#00ff88,#ffff00,#ff0000)}
+  .power{padding:3px 6px;border-radius:6px;background:#222;border:1px solid #444;font-size:10px}
+  .power.on{background:#00ff88;color:black;box-shadow:0 0 8px #00ff88}
+  #voiceText{font-size:11px;color:#00ff88;min-height:16px;text-align:center;max-width:350px}
+</style>
+</head>
+<body>
+<h3 style="margin:4px">🏎️ ULTIMATE VOICE RACING</h3>
+<div id="ui">
+  <button id="startBtn">🎤 START MIC</button>
+  <div id="meter"><div id="fill"></div></div>
+  <div style="font-size:11px">Score:<span id="pts">0</span> | <span id="spd">0</span> | 🪙<span id="coins">0</span></div>
+  <button class="small" id="rainBtn">🌧️ Rain</button>
+  <button class="small" id="nightBtn">🌙 Night</button>
+  <button class="small" id="laneBtn">🛣️ 5 Lanes</button>
+</div>
+<div id="ui">
+  <div class="power" id="magnet">🧲 Magnet</div>
+  <div class="power" id="shield">🛡️ Shield</div>
+  <div class="power" id="nitro">🚀 Nitro</div>
+</div>
+<div id="voiceText">🎤High volume = speed Fast :low volume =Speed low|</div>
+<canvas id="game" width="360" height="500"></canvas>
+<div id="ui">
+  <button class="move" id="leftBtn">◀</button>
+  <button class="brake" id="downBtn">STOP</button>
+  <button class="move" id="rightBtn">▶</button>
+</div>
+
+<script>
+const canvas=document.getElementById('game'), ctx=canvas.getContext('2d');
+const ptsEl=document.getElementById('pts'), spdEl=document.getElementById('spd'), coinsEl=document.getElementById('coins'), fillEl=document.getElementById('fill'), voiceText=document.getElementById('voiceText');
+const downBtn=document.getElementById('downBtn'), leftBtn=document.getElementById('leftBtn'), rightBtn=document.getElementById('rightBtn');
+
+let audioCtx, analyser, dataArray, osc, gainNode, filterNode, recognition;
+let carX=180, carY=410, carSpeed=0.5, roadOffset=0, score=0, coins=0, isRunning=false;
+let obstacles=[], coinsArr=[], powerUps=[], lastObs=0, lastCoin=0, lastPower=0;
+let keys={left:false,right:false,down:false}, steerVal=0, touchX=null;
+let isRain=false, isNight=false, laneMode=3;
+let activePower={magnet:0, shield:0, nitro:0};
+let rainDrops=[], voiceCommandCooldown=0;
+
+function createEngineSound(){
+  osc=audioCtx.createOscillator(); gainNode=audioCtx.createGain(); filterNode=audioCtx.createBiquadFilter();
+  osc.type='sawtooth'; osc.frequency.value=35; filterNode.type='lowpass'; filterNode.frequency.value=700; gainNode.gain.value=0;
+  osc.connect(filterNode).connect(gainNode).connect(audioCtx.destination); osc.start();
+}
+function updateEngineSound(){
+  if(!osc||!audioCtx) return;
+  let freq=35+carSpeed*42+carSpeed*carSpeed*2.5;
+  let gain=carSpeed>0.6 ? 0.04+(carSpeed/13)*0.32 : 0;
+  let filt=600+carSpeed*220;
+  osc.frequency.linearRampToValueAtTime(freq,audioCtx.currentTime+0.07);
+  gainNode.gain.linearRampToValueAtTime(gain,audioCtx.currentTime+0.07);
+  filterNode.frequency.linearRampToValueAtTime(filt,audioCtx.currentTime+0.07);
+}
+function drawRoad(){
+  ctx.fillStyle=isNight?"#0f0f0f":"#2b2b2b"; ctx.fillRect(30,0,300,500);
+  ctx.strokeStyle=isNight?"#444":"white"; ctx.setLineDash([18,18]); ctx.lineDashOffset=-roadOffset;
+  let lanes = laneMode===5 ? [60,115,180,245,300] : [90,180,270];
+  lanes.forEach(x=>{ ctx.beginPath(); ctx.moveTo(x,0); ctx.lineTo(x,500); ctx.stroke(); });
+  ctx.setLineDash([]); ctx.fillStyle="#ff0040"; ctx.fillRect(30,0,8,500); ctx.fillRect(322,0,8,500);
+  if(isRain){ ctx.fillStyle="rgba(120,190,255,0.7)"; rainDrops.forEach(d=>{ ctx.fillRect(d.x,d.y,1.5,9); d.y+=13+carSpeed; if(d.y>510){ d.y=-15; d.x=32+Math.random()*296; } }); }
+  if(isNight){ ctx.fillStyle="rgba(0,0,0,0.35)"; ctx.fillRect(30,0,300,500); ctx.fillStyle="rgba(255,255,180,0.12)"; ctx.beginPath(); ctx.moveTo(carX,carY-20); ctx.lineTo(carX-50-carSpeed*2,carY-170); ctx.lineTo(carX+50+carSpeed*2,carY-170); ctx.closePath(); ctx.fill(); }
+  if(carSpeed>7){ ctx.strokeStyle=`rgba(255,255,255,${(carSpeed-7)/18})`; for(let i=0;i<6;i++){ let x=35+Math.random()*290; ctx.beginPath(); ctx.moveTo(x,0); ctx.lineTo(x,35); ctx.stroke(); } }
+}
+function drawCar(x,y,color,isPlayer){
+  ctx.save(); ctx.translate(x,y);
+  if(isPlayer){
+    if(activePower.shield>0){ ctx.shadowColor="#00ffff"; ctx.shadowBlur=22; ctx.strokeStyle="#00ffff"; ctx.lineWidth=3; ctx.beginPath(); ctx.arc(0,0,40,0,Math.PI*2); ctx.stroke(); }
+    else { ctx.shadowColor=carSpeed>8?"#ff9900":"#00e5ff"; ctx.shadowBlur=10+carSpeed*1.8; }
+    if(carSpeed>7 && activePower.nitro>0){ ctx.fillStyle=`rgba(255,${80+Math.random()*80},0,0.9)`; ctx.fillRect(-12,32,24,14+Math.random()*12); }
+  }
+  ctx.fillStyle=color; ctx.fillRect(-18,-32,36,64);
+  ctx.fillStyle="#111"; ctx.fillRect(-20,-28,6,18); ctx.fillRect(14,-28,6,18); ctx.fillRect(-20,10,6,18); ctx.fillRect(14,10,6,18);
+  ctx.fillStyle=isPlayer?"#fff":"#222"; ctx.fillRect(-14,-26,28,14);
+  ctx.restore();
+}
+function spawnObstacle(){ let lanes=laneMode===5?[60,115,180,245,300]:[75,135,225,285]; let x=lanes[Math.floor(Math.random()*lanes.length)]; obstacles.push({x:x,y:-80,color:["#ff3333","#aa33ff","#3366ff","#ff8800","#ff3399"][Math.floor(Math.random()*5)]}); }
+function spawnCoin(){ let lanes=laneMode===5?[60,115,180,245,300]:[75,135,225,285]; let x=lanes[Math.floor(Math.random()*lanes.length)]; coinsArr.push({x:x,y:-30,type:Math.random()<0.65?'coin':'petrol'}); }
+function spawnPower(){ let lanes=laneMode===5?[60,115,180,245,300]:[75,135,225,285]; let x=lanes[Math.floor(Math.random()*lanes.length)]; let types=['magnet','shield','nitro']; powerUps.push({x:x,y:-45,type:types[Math.floor(Math.random()*3)]}); }
+function checkCollision(ax,ay,bx,by,d=30){ return Math.abs(ax-bx)<d && Math.abs(ay-by)<45; }
+
+function handleVoiceCommand(text){
+  if(voiceCommandCooldown>0) return;
+  let cmd=text.toLowerCase().trim();
+  voiceText.textContent=`🎤 "${text}"`;
+  voiceText.style.color="#ffff00";
+  voiceCommandCooldown=30;
+  
+  if(cmd.includes('left')||cmd.includes('bayen')||cmd.includes('bayan')||cmd.includes('bain')){
+    carX-=80; steerVal=-4; 
+    leftBtn.classList.add('pressed'); setTimeout(()=>leftBtn.classList.remove('pressed'),400);
+    voiceText.textContent=`◀ LEFT! "${text}"`;
+  }
+  else if(cmd.includes('right')||cmd.includes('dayen')||cmd.includes('dain')||cmd.includes('right')){
+    carX+=80; steerVal=4;
+    rightBtn.classList.add('pressed'); setTimeout(()=>rightBtn.classList.remove('pressed'),400);
+    voiceText.textContent=`▶ RIGHT! "${text}"`;
+  }
+  else if(cmd.includes('stop')||cmd.includes('ruk')||cmd.includes('brake')||cmd.includes('bas')||cmd.includes('ruko')){
+    carSpeed=Math.max(0.5,carSpeed-5); keys.down=true; setTimeout(()=>keys.down=false,600);
+    voiceText.textContent=`🛑 STOP! "${text}"`;
+  }
+  else if(cmd.includes('fast')||cmd.includes('tez')||cmd.includes('go')||cmd.includes('speed')||cmd.includes('nitro')||cmd.includes('bhago')){
+    activePower.nitro=180; carSpeed+=3.5; document.getElementById('nitro').classList.add('on');
+    voiceText.textContent=`🚀 FAST/NITRO! "${text}"`;
+  }
+  else if(cmd.includes('shield')){
+    activePower.shield=400; document.getElementById('shield').classList.add('on'); voiceText.textContent=`🛡️ SHIELD ON!`;
+  }
+  else if(cmd.includes('magnet')){
+    activePower.magnet=500; document.getElementById('magnet').classList.add('on'); voiceText.textContent=`🧲 MAGNET ON!`;
+  }
+  setTimeout(()=>{ voiceText.style.color="#00ff88"; },900);
+}
+
+function loop(t){
+  if(!isRunning) return;
+  if(voiceCommandCooldown>0) voiceCommandCooldown--;
+
+  let avgVol=0;
+  if(analyser){
+    analyser.getByteFrequencyData(dataArray);
+    let sum=0; for(let i=0;i<dataArray.length;i++) sum+=dataArray[i];
+    avgVol=sum/dataArray.length;
+    fillEl.style.width=Math.min(100,avgVol*2.6)+"%";
+    // ONLY VOICE = SPEED, NO AUTO
+    if(avgVol>9){
+      carSpeed += (avgVol/100)*0.38; // zor bolo to tez
+      if(avgVol>28 && voiceCommandCooldown<5) voiceText.textContent=`🔊 High volume! Speed ${Math.round(carSpeed*18)}`;
+    } else {
+      carSpeed -= 0.07; // chup = brake
+    }
+  } else carSpeed-=0.06;
+
+  if(activePower.nitro>0) carSpeed=Math.min(13,carSpeed+0.07);
+  if(keys.down) carSpeed-=0.20;
+  carSpeed=Math.max(0.3,Math.min(13,carSpeed));
+
+  Object.keys(activePower).forEach(k=>{ if(activePower[k]>0){ activePower[k]--; if(activePower[k]==0) document.getElementById(k).classList.remove('on'); } });
+
+  if(keys.left) carX-=7.5; if(keys.right) carX+=7.5;
+  if(touchX!==null) carX+=(touchX-carX)*0.23; else carX+=steerVal; steerVal*=0.88;
+  carX=Math.max(52,Math.min(308,carX));
+
+  roadOffset+=carSpeed*4.2; if(roadOffset>36) roadOffset=0;
+  if(t-lastObs> 750 - carSpeed*28){ spawnObstacle(); lastObs=t; }
+  if(t-lastCoin> 380){ spawnCoin(); lastCoin=t; }
+  if(t-lastPower> 3200){ spawnPower(); lastPower=t; }
+
+  let mv=carSpeed;
+  obstacles.forEach(o=>o.y+=2.8+mv); coinsArr.forEach(c=>{ if(activePower.magnet>0){ let dx=carX-c.x, dy=carY-c.y, d=Math.hypot(dx,dy); if(d<130){ c.x+=dx*0.09; c.y+=dy*0.09; } } c.y+=2.8+mv; }); powerUps.forEach(p=>p.y+=2.8+mv);
+  obstacles=obstacles.filter(o=>o.y<570); coinsArr=coinsArr.filter(c=>c.y<570); powerUps=powerUps.filter(p=>p.y<570);
+
+  ctx.clearRect(0,0,360,500); drawRoad();
+
+  coinsArr.forEach((c,i)=>{
+    if(checkCollision(carX,carY,c.x,c.y,26)){ if(c.type==='coin'){ coins++; score+=60; } else { score+=120; carSpeed=Math.min(13,carSpeed+0.6); } coinsArr.splice(i,1); coinsEl.textContent=coins; }
+    else { ctx.save(); ctx.translate(c.x,c.y); if(c.type==='coin'){ ctx.fillStyle="#ffcc00"; ctx.shadowColor="#ffcc00"; ctx.shadowBlur=8; ctx.beginPath(); ctx.arc(0,0,10,0,Math.PI*2); ctx.fill(); ctx.shadowBlur=0; ctx.fillStyle="#000"; ctx.font="bold 10px Arial"; ctx.fillText("$",-3,3); } else { ctx.fillStyle="#00ff66"; ctx.fillRect(-9,-9,18,18); ctx.fillStyle="white"; ctx.font="bold 8px Arial"; ctx.fillText("⛽",-5,4); } ctx.restore(); }
+  });
+
+  powerUps.forEach((p,i)=>{
+    if(checkCollision(carX,carY,p.x,p.y,30)){ activePower[p.type]= p.type==='nitro'?200:500; document.getElementById(p.type).classList.add('on'); powerUps.splice(i,1); }
+    else { ctx.save(); ctx.translate(p.x,p.y); let col=p.type==='magnet'?'#88ff88':p.type==='shield'?'#88ffff':'#ff8888'; ctx.fillStyle=col; ctx.shadowColor=col; ctx.shadowBlur=12; ctx.beginPath(); ctx.arc(0,0,13,0,Math.PI*2); ctx.fill(); ctx.shadowBlur=0; ctx.font="12px Arial"; ctx.fillText(p.type==='magnet'?'🧲':p.type==='shield'?'🛡️':'🚀',-7,4); ctx.restore(); }
+  });
+
+  obstacles.forEach(o=>{ drawCar(o.x,o.y,o.color,false); if(checkCollision(carX,carY,o.x,o.y,31)){ if(activePower.shield>0){ obstacles.splice(obstacles.indexOf(o),1); score+=30; } else { isRunning=false; if(gainNode) gainNode.gain.linearRampToValueAtTime(0,audioCtx.currentTime+0.3); if(recognition) try{recognition.stop()}catch(e){}; alert(`Game Over! 🏁 Score:${score} Coins:${coins} Speed:${Math.round(carSpeed*18)}`); location.reload(); } } });
+
+  drawCar(carX,carY,"#00e5ff",true);
+  score+=Math.round(carSpeed*0.7); ptsEl.textContent=score; spdEl.textContent=Math.round(carSpeed*18);
+  updateEngineSound(); requestAnimationFrame(loop);
+}
+
+window.addEventListener('keydown', e=>{ if(e.key==='ArrowLeft'||e.key==='a'){ keys.left=true; } if(e.key==='ArrowRight'||e.key==='d'){ keys.right=true; } if(e.key==='ArrowDown'||e.key==='s'){ keys.down=true; } });
+window.addEventListener('keyup', e=>{ if(e.key==='ArrowLeft'||e.key==='a'){ keys.left=false; } if(e.key==='ArrowRight'||e.key==='d'){ keys.right=false; } if(e.key==='ArrowDown'||e.key==='s'){ keys.down=false; } });
+function addTouch(btn,key){ btn.addEventListener('touchstart', e=>{ e.preventDefault(); keys[key]=true; btn.classList.add('pressed'); },{passive:false}); btn.addEventListener('touchend', e=>{ e.preventDefault(); keys[key]=false; btn.classList.remove('pressed'); }); btn.addEventListener('mousedown', ()=>{ keys[key]=true; }); btn.addEventListener('mouseup', ()=>{ keys[key]=false; }); }
+addTouch(leftBtn,'left'); addTouch(rightBtn,'right'); addTouch(downBtn,'down');
+canvas.addEventListener('touchstart', e=>{ touchX=e.touches[0].clientX-canvas.getBoundingClientRect().left; },{passive:false});
+canvas.addEventListener('touchmove', e=>{ e.preventDefault(); touchX=e.touches[0].clientX-canvas.getBoundingClientRect().left; },{passive:false});
+canvas.addEventListener('touchend', ()=> touchX=null);
+document.getElementById('rainBtn').onclick=function(){ isRain=!isRain; this.classList.toggle('active'); if(isRain){ for(let i=0;i<70;i++) rainDrops.push({x:32+Math.random()*296,y:Math.random()*520}); } };
+document.getElementById('nightBtn').onclick=function(){ isNight=!isNight; this.classList.toggle('active'); };
+document.getElementById('laneBtn').onclick=function(){ laneMode=laneMode===3?5:3; this.textContent=laneMode===5?"🛣️ 3 Lanes":"🛣️ 5 Lanes"; };
+document.getElementById('startBtn').onclick=async()=>{
+  try{
+    const stream=await navigator.mediaDevices.getUserMedia({audio:true});
+    audioCtx=new (window.AudioContext||window.webkitAudioContext)();
+    analyser=audioCtx.createAnalyser(); analyser.fftSize=1024; dataArray=new Uint8Array(analyser.frequencyBinCount);
+    audioCtx.createMediaStreamSource(stream).connect(analyser); createEngineSound();
+    const SR=window.SpeechRecognition||window.webkitSpeechRecognition;
+    if(SR){
+      recognition=new SR(); recognition.continuous=true; recognition.interimResults=false; recognition.lang='en-US';
+      recognition.onresult=e=>{ let txt=e.results[e.results.length-1][0].transcript; handleVoiceCommand(txt); };
+      recognition.onend=()=>{ if(isRunning) try{recognition.start()}catch(e){} }; recognition.start();
+      voiceText.textContent="✅ MIC ON - Volume High: FAST / Slow";
+    }
+    isRunning=true; document.getElementById('startBtn').textContent="🎤 MIC ON RACING..."; requestAnimationFrame(loop);
+  }catch(err){ alert("Mic permission do bhai!"); }
+};
+</script>
+</body>
+</html>
